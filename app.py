@@ -549,33 +549,55 @@ def get_broadcast_stream_key(service, broadcast_id):
         st.error(f"Error getting broadcast stream key: {e}")
         return None
 
-def run_ffmpeg(video_path, stream_key, is_shorts, log_callback, rtmp_url=None, session_id=None):
-    """Run FFmpeg for streaming with enhanced logging"""
+def run_ffmpeg(video_path, stream_key, is_shorts, log_callback, rtmp_url=None, session_id=None, use_copy_mode=False):
+    """Run FFmpeg for streaming with enhanced logging and Copy Mode support"""
     output_url = rtmp_url or f"rtmp://a.rtmp.youtube.com/live2/{stream_key}"
-    scale = "-vf scale=720:1280" if is_shorts else ""
-    cmd = [
-        "ffmpeg", "-re", "-stream_loop", "-1", "-i", video_path,
-        "-c:v", "libx264", "-preset", "veryfast", "-b:v", "2500k",
-        "-maxrate", "2500k", "-bufsize", "5000k",
-        "-g", "60", "-keyint_min", "60",
-        "-c:a", "aac", "-b:a", "128k",
-        "-f", "flv"
-    ]
-    if scale:
-        cmd += scale.split()
+    
+    # Base command
+    cmd = ["ffmpeg", "-re", "-stream_loop", "-1", "-i", video_path]
+    
+    if use_copy_mode:
+        # MODE RINGAN: Copy langsung codec video/audio tanpa encoding ulang
+        # Syarat: Video input harus sudah support format streaming (h264/aac)
+        cmd += [
+            "-c:v", "copy",
+            "-c:a", "copy",
+            "-f", "flv"
+        ]
+        log_callback("🚀 Starting FFmpeg in PERFORMANCE MODE (Copy Codec)...")
+    else:
+        # MODE BERAT: Encoding ulang (makan banyak CPU)
+        scale = "-vf scale=720:1280" if is_shorts else ""
+        cmd += [
+            "-c:v", "libx264", "-preset", "veryfast", "-b:v", "2500k",
+            "-maxrate", "2500k", "-bufsize", "5000k",
+            "-g", "60", "-keyint_min", "60",
+            "-c:a", "aac", "-b:a", "128k",
+            "-f", "flv"
+        ]
+        if scale:
+            cmd += scale.split()
+        
+        log_callback("🚀 Starting FFmpeg in TRANSCODE MODE (High CPU usage)...")
+            
     cmd.append(output_url)
     
-    start_msg = f"🚀 Starting FFmpeg: {' '.join(cmd[:8])}... [RTMP URL hidden for security]"
-    log_callback(start_msg)
     if session_id:
-        log_to_database(session_id, "INFO", start_msg, video_path)
+        log_to_database(session_id, "INFO", f"Starting streaming (Copy Mode: {use_copy_mode})", video_path)
     
     try:
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        for line in process.stdout:
-            log_callback(line.strip())
-            if session_id:
-                log_to_database(session_id, "FFMPEG", line.strip(), video_path)
+        # Tambahkan bufsize=0 untuk output real-time
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=0)
+        
+        # Baca output baris per baris
+        while True:
+            line = process.stdout.readline()
+            if not line:
+                break
+            # Filter log agar tidak spam, ambil info penting saja
+            if "frame=" in line or "Error" in line or "bitrate=" in line:
+                log_callback(line.strip())
+                
         process.wait()
         
         end_msg = "✅ Streaming completed successfully"
@@ -591,8 +613,6 @@ def run_ffmpeg(video_path, stream_key, is_shorts, log_callback, rtmp_url=None, s
     finally:
         final_msg = "⏹️ Streaming session ended"
         log_callback(final_msg)
-        if session_id:
-            log_to_database(session_id, "INFO", final_msg, video_path)
 
 def auto_process_auth_code():
     """Automatically process authorization code from URL"""
@@ -1371,17 +1391,18 @@ def main():
             st.write("**Tags:**", ", ".join(tags))
         
         # Technical settings
-        with st.expander("🔧 Technical Settings"):
+        with st.expander("🔧 Technical Settings", expanded=True):
             col_tech1, col_tech2 = st.columns(2)
             
             with col_tech1:
-                is_shorts = st.checkbox("📱 Shorts Mode (720x1280)")
+                # Opsi Baru: Performance Mode
+                use_copy_mode = st.checkbox("⚡ Performance Mode (Recommended for Cloud)", value=True, help="Uses stream copy. Low CPU usage. Requires source video to be compatible (MP4/H.264).")
+                is_shorts = st.checkbox("📱 Shorts Mode (720x1280)", disabled=use_copy_mode) # Disable shorts resize if copy mode is on
                 enable_chat = st.checkbox("💬 Enable Live Chat", value=True)
             
             with col_tech2:
-                bitrate = st.selectbox("📊 Bitrate", ["1500k", "2500k", "4000k", "6000k"], index=1)
-                framerate = st.selectbox("🎞️ Frame Rate", ["24", "30", "60"], index=1)
-                resolution = st.selectbox("📺 Resolution", ["720p", "1080p", "1440p"], index=1)
+                # Opsi bitrate disable jika copy mode nyala
+                bitrate = st.selectbox("📊 Bitrate", ["1500k", "2500k", "4000k"], index=1, disabled=use_copy_mode)
         
         # Advanced settings
         with st.expander("⚙️ Advanced Settings"):
@@ -1441,6 +1462,21 @@ def main():
                 st.session_state['streaming'] = True
                 st.session_state['stream_start_time'] = datetime.now()
                 st.session_state['live_logs'] = []
+                
+                # Update pemanggilan arguments di sini:
+                st.session_state['ffmpeg_thread'] = threading.Thread(
+                    target=run_ffmpeg, 
+                    args=(
+                        video_path, 
+                        stream_key, 
+                        is_shorts, 
+                        log_callback, 
+                        custom_rtmp or None, 
+                        st.session_state['session_id'],
+                        use_copy_mode  # Parameter baru ditambahkan ke sini
+                    ), 
+                    daemon=True
+                )
                 
                 def log_callback(msg):
                     if 'live_logs' not in st.session_state:
