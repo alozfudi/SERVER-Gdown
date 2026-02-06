@@ -1463,21 +1463,7 @@ def main():
                 st.session_state['stream_start_time'] = datetime.now()
                 st.session_state['live_logs'] = []
                 
-                # Update pemanggilan arguments di sini:
-                st.session_state['ffmpeg_thread'] = threading.Thread(
-                    target=run_ffmpeg, 
-                    args=(
-                        video_path, 
-                        stream_key, 
-                        is_shorts, 
-                        log_callback, 
-                        custom_rtmp or None, 
-                        st.session_state['session_id'],
-                        use_copy_mode  # Parameter baru ditambahkan ke sini
-                    ), 
-                    daemon=True
-                )
-                
+                # --- [PENTING] DEFINISIKAN FUNGSI DULU SEBELUM DIPAKAI ---
                 def log_callback(msg):
                     if 'live_logs' not in st.session_state:
                         st.session_state['live_logs'] = []
@@ -1485,17 +1471,28 @@ def main():
                     # Keep only last 100 logs in memory
                     if len(st.session_state['live_logs']) > 100:
                         st.session_state['live_logs'] = st.session_state['live_logs'][-100:]
+                # ---------------------------------------------------------
                 
+                # --- BARU JALANKAN THREAD SETELAH FUNGSI ADA ---
                 st.session_state['ffmpeg_thread'] = threading.Thread(
                     target=run_ffmpeg, 
-                    args=(video_path, stream_key, is_shorts, log_callback, custom_rtmp or None, st.session_state['session_id']), 
+                    args=(
+                        video_path, 
+                        stream_key, 
+                        is_shorts, 
+                        log_callback,       # Sekarang aman karena sudah didefinisikan di atas
+                        custom_rtmp or None, 
+                        st.session_state['session_id'],
+                        use_copy_mode       # Pastikan parameter Performance Mode ini terbawa
+                    ), 
                     daemon=True
                 )
                 st.session_state['ffmpeg_thread'].start()
+                
                 st.success("🚀 Streaming started!")
                 log_to_database(st.session_state['session_id'], "INFO", f"Streaming started: {video_path}")
                 st.rerun()
-        
+                
         if st.button("⏹️ Stop Streaming", type="secondary"):
             st.session_state['streaming'] = False
             if 'stream_start_time' in st.session_state:
